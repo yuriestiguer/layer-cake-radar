@@ -129,16 +129,38 @@ def grava_csv(caminho, linha):
         w.writerow({k: (br(v, 6).replace(".", "") if isinstance(v, float) else v) for k, v in linha.items()})
 
 enviadas = []
-def telegram(txt, toca=True):
+def telegram(txt, toca=True, grok=None):
+    """Manda p/ o Telegram e, se `grok` vier (dict c/ ticker/mint/pool/tipo), também p/ o webhook do Grokbot."""
     enviadas.append(txt)
     print("\n" + "=" * 60 + "\n" + txt + "\n" + "=" * 60)
     if not args.enviar: return
     tok, chat = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
-    if not (tok and chat): print("[sem TELEGRAM_*: não enviado]"); return
-    r = http(f"https://api.telegram.org/bot{tok}/sendMessage",
-             json.dumps({"chat_id": chat, "text": txt, "disable_web_page_preview": True,
-                         "disable_notification": not toca}).encode())
-    print("[telegram]", "ok" if (r or {}).get("ok") else f"FALHOU {r}", file=sys.stderr)
+    if not (tok and chat): print("[sem TELEGRAM_*: não enviado]")
+    else:
+        r = http(f"https://api.telegram.org/bot{tok}/sendMessage",
+                 json.dumps({"chat_id": chat, "text": txt, "disable_web_page_preview": True,
+                             "disable_notification": not toca}).encode())
+        print("[telegram]", "ok" if (r or {}).get("ok") else f"FALHOU {r}", file=sys.stderr)
+    if grok: webhook_grokbot(grok, txt)
+
+# 07/12 (pedido do Yuri): todo aviso do robô 2 vai também p/ o webhook do Grokbot, no mesmo formato do robô 1
+# (ticker, mint, pool_meteora, texto) + "robo" e "tipo" p/ o Grok saber de onde veio.
+# Chave SÓ por variável de ambiente (secret GROKBOT_WEBHOOK_KEY), nunca no código: o repo é público.
+# Uma tentativa, 10 s; se falhar só registra no log (o Telegram já saiu antes).
+GROKBOT_WEBHOOK = "https://api2.cursor.sh/automations/webhook/b44021dd-a38d-5a44-8a81-7a4245a2da01"
+def webhook_grokbot(g, txt):
+    chave = os.environ.get("GROKBOT_WEBHOOK_KEY")
+    if not chave: print(f"[webhook grokbot] {g['ticker']}: sem GROKBOT_WEBHOOK_KEY, não enviado", file=sys.stderr); return
+    corpo = {"robo": "layer-cake", "tipo": g["tipo"], "ticker": g["ticker"], "mint": g["mint"],
+             "pool_meteora": f"https://app.meteora.ag/dlmm/{g['pool']}", "texto": txt}
+    try:
+        req = urllib.request.Request(GROKBOT_WEBHOOK, json.dumps(corpo, ensure_ascii=False).encode("utf-8"),
+                                     {"Content-Type": "application/json", "Authorization": f"Bearer {chave}",
+                                      "User-Agent": "layer-cake-radar"}, method="POST")
+        with urllib.request.urlopen(req, timeout=10, context=CTX) as r:
+            print(f"[webhook grokbot] {g['ticker']}: HTTP {r.status}", file=sys.stderr)
+    except urllib.error.HTTPError as e: print(f"[webhook grokbot] {g['ticker']}: falhou HTTP {e.code}", file=sys.stderr)
+    except Exception as e: print(f"[webhook grokbot] {g['ticker']}: falhou ({type(e).__name__}: {e})", file=sys.stderr)
 
 # ---------------- estado
 est = json.load(open(EST, encoding="utf-8")) if os.path.exists(EST) else {}
@@ -280,7 +302,8 @@ def busca():
                           f"nova(s) da pool). Com ~1 SOL isso pesa: conferir na tela de confirmação.")
         else: linhas.append("Aluguel que NÃO volta: zero (as casas dessa faixa já existem na pool).")
         linhas.append("Antes de entrar: conferir o X (golpe, dev vendendo, hype falso).")
-        telegram("\n".join(linhas), toca=True)
+        telegram("\n".join(linhas), toca=True,
+                 grok={"tipo": "candidato", "ticker": sym, "mint": mint, "pool": p["address"]})
         est["alertados"][mint] = agora
         grava_csv(CSV_ALERTAS, {
             "data_utc": agora_utc(), "tipo": "aprovado" if not faltando else "sem dado",
@@ -378,7 +401,8 @@ def acompanha():
             def avisa(chave, frase):
                 if av.get(chave): return
                 av[chave] = agora_utc()
-                telegram(f"🎂 Layer Cake — POSIÇÃO {sym}/SOL\n{frase}\n\n{resumo}", toca=True)
+                telegram(f"🎂 Layer Cake — POSIÇÃO {sym}/SOL\n{frase}\n\n{resumo}", toca=True,
+                         grok={"tipo": f"posicao_{chave}", "ticker": sym, "mint": mint_meme, "pool": pool})
                 grava_csv(CSV_POSICOES, {"data_utc": agora_utc(), "evento": chave, "moeda": sym, "pool": pool,
                                          "posicao": end, "valor_sol": valor, "aportado_sol": reg["aportado"],
                                          "retirado_sol": reg["retirado"], "resultado_sol": resultado,
@@ -405,7 +429,8 @@ def acompanha():
                     telegram(f"🎂 Layer Cake — 🧁 O BOLO ACABOU em {sym}/SOL → regra: FECHAR TUDO nessa pool\n"
                              f"Volume 24h {usd(v_now)} (entrada {usd(v_ent)}), saldo da pool {usd(t_now)} "
                              f"(entrada {usd(t_ent)}), preço abaixo do de entrada.\n"
-                             f"Pool: https://app.meteora.ag/dlmm/{pool}", toca=True)
+                             f"Pool: https://app.meteora.ag/dlmm/{pool}", toca=True,
+                             grok={"tipo": "bolo_acabou", "ticker": sym, "mint": mint_meme, "pool": pool})
             else: st_pool.pop("bolo", None)
 
     # posições que sumiram da carteira = fechadas: resultado final pelas transações (retirado - aportado)
@@ -425,7 +450,8 @@ def acompanha():
         res = reg["retirado"] - reg["aportado"]; pct = res / reg["aportado"]
         telegram(f"🎂 Layer Cake — posição {reg['moeda']}/SOL FECHADA\nAportado {br(reg['aportado'], 3)} SOL, "
                  f"retirado {br(reg['retirado'], 3)} SOL → {'+' if res >= 0 else ''}{br(res, 3)} SOL "
-                 f"({'+' if pct >= 0 else ''}{br(pct * 100, 1)}%) contra só segurar o SOL.", toca=False)
+                 f"({'+' if pct >= 0 else ''}{br(pct * 100, 1)}%) contra só segurar o SOL.", toca=False,
+                 grok={"tipo": "posicao_fechada", "ticker": reg["moeda"], "mint": meme["address"], "pool": reg["pool"]})
         grava_csv(CSV_POSICOES, {"data_utc": agora_utc(), "evento": "fechada", "moeda": reg["moeda"], "pool": reg["pool"],
                                  "posicao": end, "valor_sol": 0.0, "aportado_sol": reg["aportado"],
                                  "retirado_sol": reg["retirado"], "resultado_sol": res, "resultado_pct": pct * 100,
