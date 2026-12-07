@@ -1,0 +1,3 @@
+# Lista negra do radar Layer Cake: um endereço de moeda (mint) por linha. Texto depois de # é comentário.
+# Exemplo:
+# 5PHwxowi88MhRLtHcVvCHBDaQK1uJhRzarrVC2PXn9LG   # LMEOW - motivo

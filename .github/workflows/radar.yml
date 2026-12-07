@@ -1,0 +1,61 @@
+name: layer-cake-radar
+# Plantão de ~2h: checa uma vez, espera completar 2h e chama a próxima execução (corrente).
+# Motivo: o agendamento (cron) do GitHub falhou no robô 1 em 19/11/2026; aqui o cron fica só de reserva
+# (se a corrente cair, ele religa; se a corrente estiver viva, a execução agendada fica na fila e é cancelada).
+on:
+  schedule:
+    - cron: "41 */2 * * *"
+  workflow_dispatch:
+concurrency:
+  group: radar
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: write
+jobs:
+  plantao:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: estado
+          key: radar-estado-${{ github.run_id }}
+          restore-keys: radar-estado-
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: instala leitor da Meteora
+        run: npm install --no-audit --no-fund --silent
+      - name: checa e espera completar 2h
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          CARTEIRA: ${{ secrets.CARTEIRA }}
+          PYTHONIOENCODING: utf-8
+        run: |
+          ini=$SECONDS
+          python3 radar.py --enviar || echo "rodada falhou (tenta de novo na próxima)"
+          resto=$((7200 - 60 - (SECONDS - ini)))
+          [ $resto -gt 0 ] && sleep $resto || true
+      - name: backup do registro e das planilhas (90 dias)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: radar-estado-${{ github.run_id }}
+          path: estado
+          retention-days: 90
+          if-no-files-found: ignore
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: estado
+          key: radar-estado-${{ github.run_id }}
+      - name: chama o próximo plantão
+        if: ${{ !cancelled() }}
+        run: |
+          curl -s -o /dev/null -w "dispatch %{http_code}\n" -X POST -H "Authorization: Bearer ${{ github.token }}" \
+            https://api.github.com/repos/${{ github.repository }}/actions/workflows/radar.yml/dispatches -d '{"ref":"main"}'
+          curl -s -o /dev/null -X PUT -H "Authorization: Bearer ${{ github.token }}" \
+            https://api.github.com/repos/${{ github.repository }}/actions/workflows/radar.yml/enable
