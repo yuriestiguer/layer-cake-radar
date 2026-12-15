@@ -45,6 +45,7 @@ GANHO, PERDA = 0.12, -0.10              # medido em SOL
 CAMADA_PCT = 0.50                       # preço entrou 50% na faixa -> hora da próxima camada
 MAX_CAMADAS = 3
 ACIMA_FOLGA = 0.05                      # "saiu por cima" = meme 5% acima do topo da faixa
+OUTRO_PAR_MIN = 0.10                    # aviso detalha a maior pool fora do SOL só se ela tiver ≥10% do volume
 
 # moedas que NUNCA são meme (majors, stablecoins, LSTs). Ações tokenizadas: acoes.json + padrão xStocks.
 EXCLUI = {
@@ -199,11 +200,34 @@ def avalia(nome, valor, ok, limite, fmt):
     return (nome, "limite" if limite(valor) else "ok", fmt(valor))
 
 def dexscreener(mint):
+    """Devolve (par de maior liquidez, todos os pares) do meme na Solana; (None, []) se não achar."""
     r = http(f"https://api.dexscreener.com/latest/dex/tokens/{mint}")
     pares = [p for p in (r or {}).get("pairs") or [] if p.get("chainId") == "solana"
              and p.get("baseToken", {}).get("address") == mint]        # só pares com o meme como base (caso ABR)
-    if not pares: return None
-    return max(pares, key=lambda p: (p.get("liquidity") or {}).get("usd") or 0)
+    if not pares: return None, []
+    return max(pares, key=lambda p: (p.get("liquidity") or {}).get("usd") or 0), pares
+
+def vol24(par): return (par.get("volume") or {}).get("h24") or 0
+
+def outro_par(pares, pool_meteora):
+    """15/12 (pedido do Yuri, caso BROK: 61% do volume numa pool BROK/WBTC da PumpSwap e o aviso não mostrava):
+    maior pool do meme (qualquer DEX) pareada com algo que NÃO é SOL, e quanto do volume 24h ela leva.
+    Devolve linhas p/ o aviso (lista vazia se não houver)."""
+    total = sum(vol24(p) for p in pares)
+    outros = [p for p in pares if p.get("quoteToken", {}).get("address") != SOL and vol24(p) > 0]
+    if not outros or total <= 0: return []
+    o = max(outros, key=vol24)
+    if vol24(o) / total < OUTRO_PAR_MIN:     # pool irrelevante (ex.: LEAN/USDC com US$ 9): só uma linha curta
+        return [f"🔀 Fora do par com SOL: nada relevante (a maior tem {br(100 * vol24(o) / total, 0)}% do volume)"]
+    dex = {"pumpswap": "PumpSwap", "meteora": "Meteora", "raydium": "Raydium", "orca": "Orca"}.get(
+        o.get("dexId"), o.get("dexId") or "?")
+    linhas = [f"🔀 Maior pool fora do par com SOL: {o['baseToken'].get('symbol')}/{o['quoteToken'].get('symbol')} "
+              f"na {dex} — volume 24h {usd(vol24(o))} ({br(100 * vol24(o) / total, 0)}% do volume da moeda), "
+              f"saldo {usd((o.get('liquidity') or {}).get('usd'))}",
+              f"Gráfico dela: https://dexscreener.com/solana/{o['pairAddress']}"]
+    esta = next((p for p in pares if p.get("pairAddress") == pool_meteora), None)
+    if esta: linhas.append(f"(esta pool da Meteora: {br(100 * vol24(esta) / total, 0)}% do volume da moeda)")
+    return linhas
 
 def rugcheck(mint):
     r = http(f"https://api.rugcheck.xyz/v1/tokens/{mint}/report", timeout=40)
@@ -253,7 +277,7 @@ def busca():
     for p, meme, sol_eh_y, idade_h in melhor.values():
         mint, sym = meme["address"], meme.get("symbol") or "?"
         c = p["pool_config"]
-        ds = dexscreener(mint); time.sleep(0.3)
+        ds, pares_ds = dexscreener(mint); time.sleep(0.3)
         mercado = ds.get("marketCap") if ds else None
         fdv = ds.get("fdv") if ds else None
         var24 = (ds.get("priceChange") or {}).get("h24") if ds else None
@@ -294,6 +318,8 @@ def busca():
             linhas.append(f"{ {'ok': '✅', 'limite': '🟡', 'sem dado': '⚠️'}[st] } {nome}: {txt}"
                           + (" (no limite)" if st == "limite" else ""))
         if rc and rc.get("top1") is not None: linhas.append(f"ℹ️ Maior carteira tem {br(rc['top1'], 1)}% da moeda")
+        op = outro_par(pares_ds, p["address"])
+        if op: linhas += [""] + op
         linhas += ["", f"Receita: Bid-Ask só SOL (~1 SOL), do preço atual até −{int(QUEDA_FAIXA * 100)}%"
                    + (f" ({alug['degraus']} degraus)." if alug else ".")]
         if alug is None: linhas.append("⚠️ Aluguel que NÃO volta: sem dado (conferir na tela antes de aprovar)")
